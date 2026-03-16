@@ -1,0 +1,11 @@
+import pandas as pd
+
+# Play-by-play data for 2024 season
+url = "https://github.com/nflverse/nflverse-data/releases/download/pbp/play_by_play_2024.parquet"
+pbp = pd.read_parquet(url)
+
+cols = ["game_id", "home_team", "away_team", "wp", "def_wp", 
+        "home_score", "away_score", "qtr", "time", "desc"]
+df = pbp[cols]
+
+print(df.head)

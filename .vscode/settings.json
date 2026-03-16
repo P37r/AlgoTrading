@@ -1,0 +1,11 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python3",
+  "python.terminal.activateEnvironment": true,
+  "code-runner.runInTerminal": true,
+  "code-runner.executorMap": {
+    "python": "\"${workspaceFolder}/.venv/bin/python3\""
+  },
+  "files.associations": {
+    "edge-analyzer-mcp/espn probabilties": "python"
+  }
+}

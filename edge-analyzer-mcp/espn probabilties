@@ -1,0 +1,261 @@
+import re
+import sys
+
+try:
+    import httpx
+    from pydantic import BaseModel
+except ModuleNotFoundError as exc:
+    missing_module = exc.name or "a required dependency"
+    raise SystemExit(
+        f"Missing dependency: {missing_module}. "
+        "Run this script with the repo virtualenv interpreter: "
+        "'./.venv/bin/python \"edge-analyzer-mcp/espn probabilties\"' "
+        "or activate '.venv' first and use 'python'."
+    ) from exc
+
+
+class PlayWinProbability(BaseModel):
+    play_id: str
+    play_description: str
+    play_time: str | None = None  # <-- add this
+    home_win_probability: float
+    away_win_probability: float
+    tie_probability: float | None = None
+    quarter: int
+    time_remaining: str
+    home_score: int | None = None
+    away_score: int | None = None
+
+
+
+
+def extract_id_from_ref(ref: str | None) -> str | None:
+    if not ref:
+        return None
+    # Strip query string first, then extract trailing digits
+    ref_path = ref.split("?")[0]
+    m = re.search(r"/(\d+)$", ref_path)
+    return m.group(1) if m else None
+
+def fetch_all_items(client: httpx.Client, url: str, limit: int = 400) -> list[dict]:
+    items = []
+    page = 1
+
+    while True:
+        resp = client.get(url, params={"limit": limit, "page": page})
+        resp.raise_for_status()
+        data = resp.json()
+
+        page_items = data.get("items", [])
+        items.extend(page_items)
+
+        page_count = data.get("pageCount", 1)
+        if page >= page_count:
+            break
+        page += 1
+
+    return items
+
+
+def get_win_probability(game_id: str) -> list[PlayWinProbability]:
+    plays_url = (
+        f"https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+        f"events/{game_id}/competitions/{game_id}/plays"
+    )
+    probs_url = (
+        f"https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/"
+        f"events/{game_id}/competitions/{game_id}/probabilities"
+    )
+
+    with httpx.Client(timeout=30.0) as client:
+        plays = fetch_all_items(client, plays_url)
+        probs = fetch_all_items(client, probs_url)
+
+    play_map = {}
+    for play in plays:
+        play_id = str(play.get("id"))
+        play_map[play_id] = {
+            "play_description": play.get("text", ""),
+            "quarter": (play.get("period") or {}).get("number", 0),
+            "time_remaining": (play.get("clock") or {}).get("displayValue", ""),
+            "home_score": play.get("homeScore"),
+            "away_score": play.get("awayScore"),
+            "sequence_number": play.get("sequenceNumber"),
+            "play_time": play.get("wallclock"),  # already in UTC e.g. "2025-02-09T23:29:00Z"
+        }
+
+    results = []
+    for prob in probs:
+        play_ref = (prob.get("play") or {}).get("$ref")
+        play_id = extract_id_from_ref(play_ref)
+        if not play_id:
+            continue
+
+        play_info = play_map.get(play_id, {})
+
+        results.append(
+            PlayWinProbability(
+                play_id=play_id,
+                play_description=play_info.get("play_description", ""),
+                play_time=play_info.get("play_time"),  # <-- add this
+                home_win_probability=float(prob.get("homeWinPercentage") or 0.0),
+                away_win_probability=float(prob.get("awayWinPercentage") or 0.0),
+                tie_probability=(
+                    float(prob["tiePercentage"])
+                    if prob.get("tiePercentage") is not None
+                    else None
+                ),
+                quarter=int(play_info.get("quarter", 0) or 0),
+                time_remaining=play_info.get("time_remaining", ""),
+                home_score=play_info.get("home_score"),
+                away_score=play_info.get("away_score"),
+            )
+        )
+
+    results.sort(
+        key=lambda x: (
+            play_map.get(x.play_id, {}).get("sequence_number")
+            if play_map.get(x.play_id, {}).get("sequence_number") is not None
+            else 10**18
+        )
+    )
+
+    return results
+
+# if __name__ == "__main__":
+#     # Example: Super Bowl LIX game ID
+#     print("CAT!")
+#     game_id = "401671793"
+#     results = get_win_probability(game_id)
+    
+#     for play in results[:5]:  # print first 5 plays
+#         print(play.model_dump())
+
+def get_game_ids_by_date(date: str) -> list[dict]:
+    """
+    Get all NFL game IDs for a given date.
+    
+    Args:
+        date: Date in YYYY-MM-DD or YYYYMMDD format
+    
+    Returns:
+        List of dicts with game_id, home_team, away_team, status
+    
+    Example:
+        games = get_game_ids_by_date("2025-02-09")
+    """
+    # Normalize date format to YYYYMMDD
+    date_clean = date.replace("-", "")
+    
+    url = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard"
+    
+    with httpx.Client(timeout=30.0) as client:
+        resp = client.get(url, params={"dates": date_clean})
+        resp.raise_for_status()
+        data = resp.json()
+    
+    games = []
+    for event in data.get("events", []):
+        competition = event.get("competitions", [{}])[0]
+        competitors = competition.get("competitors", [])
+        
+        home = next((c for c in competitors if c["homeAway"] == "home"), {})
+        away = next((c for c in competitors if c["homeAway"] == "away"), {})
+        
+        games.append({
+            "game_id": event["id"],
+            "home_team": home.get("team", {}).get("abbreviation", ""),
+            "away_team": away.get("team", {}).get("abbreviation", ""),
+            "start_time": event.get("date", ""),
+            "status": event.get("status", {}).get("type", {}).get("description", ""),
+        })
+    
+    return games
+
+
+def get_game_id_by_teams(date: str, home: str, away: str) -> str | None:
+    """
+    Get the game ID for a specific matchup on a given date.
+    
+    Example:
+        game_id = get_game_id_by_teams("2025-02-09", "PHI", "KC")
+    """
+    games = get_game_ids_by_date(date)
+    
+    home_upper = home.upper()
+    away_upper = away.upper()
+    
+    for game in games:
+        if (game["home_team"] == home_upper and game["away_team"] == away_upper) or \
+           (game["home_team"] == away_upper and game["away_team"] == home_upper):
+            return game["game_id"]
+    
+    return None
+
+# if __name__ == "__main__":
+#     # List all games on a date
+#     games = get_game_ids_by_date("2025-02-09")
+#     for g in games:
+#         print(g)
+
+#     # Or look up a specific matchup
+#     game_id = get_game_id_by_teams("2025-02-09", "PHI", "KC")
+#     print(f"Game ID: {game_id}")
+
+#     # Then feed it into your existing function
+#     if game_id:
+#         print("game_id type", type(game_id))
+#         results = get_win_probability(game_id)
+#         print("results:", results)
+#         print(f"Total plays: {len(results)}")
+#         print(results[0].model_dump())
+
+# if __name__ == "__main__":
+#     game_id = get_game_id_by_teams("2025-02-09", "PHI", "KC")
+#     print(f"Game ID: {game_id}")
+
+#     # Step 1 - check the raw API responses
+#     with httpx.Client(timeout=30.0) as client:
+#         plays = fetch_all_items(client, 
+#             f"https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/events/{game_id}/competitions/{game_id}/plays")
+#         probs = fetch_all_items(client,
+#             f"https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/events/{game_id}/competitions/{game_id}/probabilities")
+
+#     print(f"Total plays fetched: {len(plays)}")
+#     print(f"Total probs fetched: {len(probs)}")
+
+#     # Step 2 - check what a raw play looks like
+#     if plays:
+#         print("\nSample play keys:", plays[0].keys())
+#         print("Sample play id:", plays[0].get("id"))
+
+#     # Step 3 - check what a raw prob looks like
+#     if probs:
+#         print("\nSample prob keys:", probs[0].keys())
+#         print("Sample prob play ref:", (probs[0].get("play") or {}).get("$ref"))
+
+#     # Step 4 - check if the ref IDs match play IDs
+#     if plays and probs:
+#         sample_ref = (probs[0].get("play") or {}).get("$ref")
+#         extracted_id = extract_id_from_ref(sample_ref)
+#         play_ids = [str(p.get("id")) for p in plays[:5]]
+#         print(f"\nExtracted prob play_id: {extracted_id}")
+#         print(f"First 5 play IDs from plays: {play_ids}")
+#         print(f"Match found: {extracted_id in play_ids}")
+
+if __name__ == "__main__":
+    game_id = get_game_id_by_teams("2025-02-09", "PHI", "KC")
+    print(f"Game ID: {game_id}")
+
+    if game_id:
+        results = get_win_probability(game_id)
+        print(f"Total plays: {len(results)}")
+
+        import pandas as pd
+        pd.set_option("display.max_rows", None)
+        pd.set_option("display.max_columns", None)
+        pd.set_option("display.width", None)
+        pd.set_option("display.max_colwidth", None)
+
+        df = pd.DataFrame([r.model_dump() for r in results])
+        print(df)
