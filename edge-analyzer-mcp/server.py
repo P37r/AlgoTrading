@@ -220,7 +220,88 @@ def healthcheck() -> str:
         },
         indent=2,
     )
+@mcp.tool()
+def create_data_subset(
+    ticker_pattern: str,
+    output_name: str,
+    dry_run: bool = True,
+    additional_filter: Optional[str] = None,
+) -> str:
+    """
+    Create a filtered subset of Kalshi parquet data and save to a new folder.
+    
+    Args:
+        ticker_pattern: SQL LIKE pattern to filter tickers e.g. '%NFL%WINNER%'
+        output_name: Name for the output folder e.g. "nfl_moneyline"
+        dry_run: If True, returns row counts and sample tickers without writing files
+        additional_filter: Optional extra SQL WHERE clause e.g. "yes_price BETWEEN 5 AND 15"
+    """
+    data_dir = get_data_dir()
+    trades_glob = str(data_dir / "trades" / "*.parquet")
+    markets_glob = str(data_dir / "markets" / "*.parquet")
+    output_dir = data_dir / output_name
 
+    where_clause = f"WHERE ticker LIKE '{ticker_pattern}'"
+    if additional_filter:
+        where_clause += f" AND {additional_filter}"
+
+    con = duckdb.connect()
+
+    try:
+        if dry_run:
+            trades_count = con.execute(f"""
+                SELECT COUNT(*) FROM '{trades_glob}' {where_clause}
+            """).fetchone()[0]
+
+            markets_count = con.execute(f"""
+                SELECT COUNT(*) FROM '{markets_glob}' {where_clause}
+            """).fetchone()[0]
+
+            sample_tickers = con.execute(f"""
+                SELECT DISTINCT ticker FROM '{trades_glob}' {where_clause} LIMIT 20
+            """).df()["ticker"].tolist()
+
+            return json.dumps({
+                "status": "dry_run",
+                "ticker_pattern": ticker_pattern,
+                "output_name": output_name,
+                "trades_matched": trades_count,
+                "markets_matched": markets_count,
+                "sample_tickers": sample_tickers,
+                "message": "Set dry_run=False to write files"
+            }, indent=2)
+
+        # Write the files
+        os.makedirs(output_dir, exist_ok=True)
+
+        con.execute(f"""
+            COPY (SELECT * FROM '{trades_glob}' {where_clause})
+            TO '{output_dir}/trades.parquet'
+            (FORMAT PARQUET, COMPRESSION SNAPPY)
+        """)
+
+        con.execute(f"""
+            COPY (SELECT * FROM '{markets_glob}' {where_clause})
+            TO '{output_dir}/markets.parquet'
+            (FORMAT PARQUET, COMPRESSION SNAPPY)
+        """)
+
+        trades_count = con.execute(f"SELECT COUNT(*) FROM '{output_dir}/trades.parquet'").fetchone()[0]
+        markets_count = con.execute(f"SELECT COUNT(*) FROM '{output_dir}/markets.parquet'").fetchone()[0]
+
+        return json.dumps({
+            "status": "success",
+            "output_dir": str(output_dir),
+            "trades_written": trades_count,
+            "markets_written": markets_count,
+        }, indent=2)
+
+    except Exception as e:
+        return json.dumps({"status": "error", "error": str(e)}, indent=2)
+    finally:
+        con.close()
 
 if __name__ == "__main__":
     mcp.run(transport="stdio")
+
+

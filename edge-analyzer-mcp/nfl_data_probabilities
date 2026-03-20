@@ -8,4 +8,4 @@ cols = ["game_id", "home_team", "away_team", "wp", "def_wp",
         "home_score", "away_score", "qtr", "time", "desc"]
 df = pbp[cols]
 
-print(df.head)
+print(df.columns)
