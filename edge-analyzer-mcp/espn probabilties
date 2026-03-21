@@ -9,8 +9,8 @@ except ModuleNotFoundError as exc:
     raise SystemExit(
         f"Missing dependency: {missing_module}. "
         "Run this script with the repo virtualenv interpreter: "
-        "'./.venv/bin/python \"edge-analyzer-mcp/espn probabilties\"' "
-        "or activate '.venv' first and use 'python'."
+        "'../.venv/bin/python \"edge-analyzer-mcp/espn probabilties\"' "
+        "or activate '../.venv' first and use 'python'."
     ) from exc
 
 

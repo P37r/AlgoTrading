@@ -28,14 +28,14 @@ If they are not set, the server defaults to:
 ## Run
 
 ```bash
-source .venv/bin/activate
+source ../.venv/bin/activate
 python edge-analyzer-mcp/server.py
 ```
 
 For helper scripts in this folder, use the same virtualenv-backed interpreter. Example:
 
 ```bash
-./.venv/bin/python "edge-analyzer-mcp/espn probabilties"
+../.venv/bin/python "edge-analyzer-mcp/espn probabilties"
 ```
 
 ## Shared Environment
